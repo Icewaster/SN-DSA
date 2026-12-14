@@ -26,7 +26,31 @@ class GameView:
             pygame.draw.line(self.screen, grid_color, (0, y), (self.window_width, y))
 
     def render(self):
-        self.screen.fill((15, 15, 15)) 
+        self.screen.fill((15, 15, 15))
         self.draw_grid()
-        
+        self.draw_food()
+        self.draw_snake()
         pygame.display.flip()
+
+    def draw_food(self):
+        if self.model.food.position is None:
+            return
+        fx, fy = self.model.food.position
+        rect = pygame.Rect(
+            fx * self.cell_size + 4,
+            fy * self.cell_size + 4,
+            self.cell_size - 8,
+            self.cell_size - 8,
+        )
+        pygame.draw.rect(self.screen, (220, 60, 60), rect)
+
+    def draw_snake(self):
+        for idx, (sx, sy) in enumerate(self.model.snake.body):
+            color = (80, 220, 120) if idx == 0 else (40, 160, 85)
+            rect = pygame.Rect(
+                sx * self.cell_size + 2,
+                sy * self.cell_size + 2,
+                self.cell_size - 4,
+                self.cell_size - 4,
+            )
+            pygame.draw.rect(self.screen, color, rect)

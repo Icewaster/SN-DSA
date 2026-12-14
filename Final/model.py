@@ -1,4 +1,6 @@
 import random
+import heapq
+from collections import deque
 
 
 class Board:
@@ -94,12 +96,12 @@ class HamiltonianCycle:
             candidate_pos = self._id_to_position(coord)
             if self._is_safe(path, candidate_pos, adjMat, turn):
                 path[turn] = candidate_pos
-                if self.cal_ham_cycle(adjMat, path, turn + 1, n):   
+                if self.cal_ham_cycle(adjMat, path, turn + 1, n):
                     return True
                 path[turn] = -1
 
         return False
-    
+
     def hamiltonian(self):
         n = len(self.adjMat)
         path = [-1] * n
@@ -110,6 +112,7 @@ class HamiltonianCycle:
             return [-1]
 
         return path
+
     """
     Find the vertex id of a coordinate on the grid
 
@@ -129,10 +132,175 @@ class HamiltonianCycle:
         if adjMat[self._position_to_id(path[turn - 1])][self._position_to_id(position)] == 0:
             return False
         return position not in path[:turn]
+
+
+class AStar:
+
+    def __init__(self, board):
+        self.board = board
+
+    @staticmethod
+    def heuristic(a, b):
+        return abs(a[0] - b[0]) + abs(a[1] - b[1])
+
+    def find_path(self, start, goal, snake_body):
+        if start == goal:
+            return [start]
+        if not self.board.is_within_bounds(start) or not self.board.is_within_bounds(goal):
+            return []
+
+        open_heap = [] # [(f_score, tentative_g, neighbor)] candidate grid cells waiting to be explored
+        heapq.heappush(open_heap, (self.heuristic(start, goal), 0, start))
+        came_from = {}
+        g_score = {}
+        g_score[start] = 0
+        closed = set() # grid cells we have completed looking at
+
+        blocked_cells = set(snake_body)
+        tail = snake_body[-1] if snake_body else None
+
+        while open_heap:
+            _, cur_g, cur = heapq.heappop(open_heap)
+            if cur in closed:
+                continue
+            if cur == goal:
+                return self._reconstruct_path(came_from, cur)
+
+            closed.add(cur) # this is possible because we have a monotonic heuristic on a uniform grid
+            for neighbor in (
+                (cur[0] + 1, cur[1]),
+                (cur[0] - 1, cur[1]),
+                (cur[0], cur[1] + 1),
+                (cur[0], cur[1] - 1),
+            ):
+                if not self.board.is_within_bounds(neighbor) or neighbor in closed:
+                    continue
+                tent_g = cur_g + 1
+                if neighbor == goal:
+                    blocked = blocked_cells
+                else:
+                    blocked = blocked_cells - ({tail} if tail is not None else set())
+                if neighbor in blocked:
+                    continue
+                if tent_g < g_score.get(neighbor, float("inf")):
+                    came_from[neighbor] = cur
+                    g_score[neighbor] = tent_g
+                    f_score = tent_g + self.heuristic(neighbor, goal)
+                    heapq.heappush(open_heap, (f_score, tent_g, neighbor))
+
+        return []
+
+
+    @staticmethod
+    def _reconstruct_path(came_from, cur):
+        res = [cur]
+        while cur in came_from:
+            cur = came_from[cur]
+            res.append(cur)
+        res.reverse()
+
+        return res
+
+
+class CycleSafety:
+
+    def __init__(self, board, ham_cycle, astar, buffer = 2, ham_switch = 0.7):
+        self.board = board
+        self.ham_cycle = ham_cycle
+        self.n = len(ham_cycle)
+        self.cycle_idx = {cell: idx for idx, cell in enumerate(ham_cycle)}
+        self.buffer = buffer
+        self.ham_switch = ham_switch
+        self.astar = astar
+
+    def cycle_dist(self, a_idx, b_idx):
+        return (b_idx - a_idx) % self.n
+
+    def simulate_body(self, candidate, food_pos, snake_body):
+        ate_food = candidate == food_pos
+        if ate_food:
+            return [candidate] + list(snake_body)
+        return [candidate] + list(snake_body[:-1])
+
+    def can_reach_tail(self, start, goal_tail, body_without_tail, astar):
+        return start == goal_tail or len(astar.find_path(start, goal_tail, body_without_tail)) > 0
+
+    def is_safe_move(self, candidate, food_pos, snake_body):
+        if not snake_body or self.n == 0:
+            return False
+        if candidate not in self.cycle_idx:
+            return False
+        if len(snake_body) >= self.n * self.ham_switch:
+            return False
         
+        sim_body = self.simulate_body(candidate, food_pos, snake_body)
+        sim_tail = sim_body[-1]
+        if sim_tail not in self.cycle_idx:
+            return False
+
+        if self.cycle_dist(self.cycle_idx[candidate], self.cycle_idx[sim_tail]) < len(sim_body) + self.buffer:
+            return False
+
+        return self.can_reach_tail(candidate, sim_tail, sim_body[:-1], self.astar)
+        
+
 
 
 class GameModel:
 
     def __init__(self, width, height):
         self.board = Board(width, height)
+        self.cycle_generator = HamiltonianCycle(self.board)
+        self.hamiltonian_cycle = self.cycle_generator.hamiltonian()
+        self.cycle_index = {
+            pos: idx for idx, pos in enumerate(self.hamiltonian_cycle)
+        }
+
+        self.snake = Snake(self.board)
+        self.food = Food(self.board)
+        self.food.respawn(self.snake.body)
+
+        self.score = 0
+        self.game_over = False
+        self.won = False
+
+    def next_ham_step(self, cur_pos):
+        if not self.hamiltonian_cycle or cur_pos not in self.cycle_index:
+            raise ValueError(
+                f"Position {cur_pos} is not in a valid Hamiltonian cycle."
+            )
+        return self.hamiltonian_cycle[(self.cycle_index[cur_pos] + 1) % len(self.hamiltonian_cycle)]
+
+    @staticmethod
+    def get_direction(cur_pos, next_pos):
+        if cur_pos[0] < next_pos[0]:
+            return "east"
+        elif cur_pos[0] > next_pos[0]:
+            return "west"
+        elif cur_pos[1] < next_pos[1]:
+            return "south"
+        else:
+            return "north"
+
+    def step(self, next_pos = None):
+        if self.game_over or self.won:
+            return
+        head = self.snake.body[0]
+        if next_pos is None:
+            next_pos = self.next_ham_step(head)
+
+        self.snake.direction = self.get_direction(head, next_pos)
+        will_eat = next_pos == self.food.position and self.food.position is not None
+
+        self.snake.move(will_eat)
+        new_head = self.snake.body[0]
+
+        if not self.board.is_within_bounds(new_head) or self.snake.self_collision():
+            self.game_over = True
+            return
+
+        if will_eat:
+            self.score += 1
+            self.food.respawn(self.snake.body)
+            if self.food.position is None:
+                self.won = True
