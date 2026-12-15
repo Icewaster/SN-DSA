@@ -1,6 +1,5 @@
 import random
 import heapq
-from collections import deque
 
 
 class Board:
